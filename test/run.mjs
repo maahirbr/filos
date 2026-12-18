@@ -2,7 +2,7 @@
 import { execFileSync, spawnSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os"; import { join, dirname } from "node:path"; import { fileURLToPath } from "node:url";
-import { cleanName, explain } from "../engine/filos.mjs";
+import { cleanName, explain, finish, untag } from "../engine/filos.mjs";
 const D = mkdtempSync(join(tmpdir(), "filostest-")), bin = join(dirname(fileURLToPath(import.meta.url)), "../engine/filos.mjs");
 const temps = () => readdirSync(tmpdir()).filter(f => /^filos-/.test(f)), before = temps();
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log("FAIL", m); } };
@@ -23,6 +23,9 @@ const go = (f, ...a) => { const r = spawnSync("node", [bin, "--json", "--out", j
   const ev = r.stdout.trim().split("\n").filter(Boolean).map(JSON.parse); return { code: r.status, ev, raw: r.stdout, done: ev.find(e => e.ev === "done"), err: ev.find(e => e.ev === "error") }; };
 const probe = f => JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,bit_rate:format_tags", "-of", "json", f]));
 
+// the last step on its own, with a picture beside the audio, as a link has
+const md5a = f => execFileSync("ffmpeg", ["-v", "error", "-i", f, "-map", "0:a", "-c", "copy", "-f", "md5", "-"], { encoding: "utf8" });
+const one = async (f, art) => { let d; await finish(f, { title: "c", art }, { format: "best", out: join(D, "cov"), tmp: D, n: 0, labels: [], cover: true }, e => { if (e.ev === "done") d = e; }); return d; };
 const am = wav("am loop.wav", 24, loop(125, [[57, 60, 64, 45], [53, 57, 60, 41], [50, 57, 62, 65], [52, 56, 59, 64]]));   // Am F Dm E
 let r = go(am); ok(r.code === 0 && r.done?.key === "Am" && r.done.sure, `Am: ${JSON.stringify(r)}`); ok(r.done?.bpm === 125, `bpm ${r.done?.bpm}`);
 ok(r.done?.file.endsWith("am loop [Am 125].wav"), r.done?.file);
@@ -40,6 +43,27 @@ r = go(wav("noise.wav", 5, () => rnd() * 0.5)); ok(r.done && !r.done.key && !r.d
 r = go(wav("silence.wav", 3, () => 0)); ok(r.done && !r.done.key && !r.done.bpm, "silence");
 const full = wav("full.wav", 200, t => t < 60 || t > 140 ? 0 : loop(140, [[57, 60, 64, 45], [53, 57, 60, 41], [50, 57, 62, 65], [52, 56, 59, 64]])(t));
 r = go(full); ok(r.done?.bpm === 140 && r.done.key === "Am", `long file reads the middle: ${JSON.stringify(r.done)}`);
+// the same chords 20 cents sharp
+const sharp = wav("sharp.wav", 24, t => loop(125 / 2 ** (20 / 1200), [[57, 60, 64, 45], [53, 57, 60, 41], [50, 57, 62, 65], [52, 56, 59, 64]])(t * 2 ** (20 / 1200)));
+r = go(sharp, "--labels", "key,bpm,tuning,source", "--format", "mp3"); ok(r.done?.key === "Am" && Math.abs(r.done.tuning - 20) <= 2 && r.done.key2, `tuning ${JSON.stringify(r.done)}`);
+ok(/ \[Am 125 \+(18|19|20|21|22)c pcm\]\.mp3$/.test(r.done.file), `all labels: ${r.done.file}`);
+r = go(r.done.file, "--labels", "bpm"); ok(/\/sharp \[125\]\.wav$/.test(r.done?.file), `old labels go: ${r.done?.file}`);
+r = go(sharp, "--labels", ""); ok(/\/sharp\.wav$/.test(r.done?.file), `no labels: ${r.done?.file}`);
+ok(go(sharp, "--labels", "mood").code === 2, "an unknown label is refused");
+for (const [a, b] of [["x [Am 125 -7c opus 134k]", "x"], ["x [0c] (2)", "x"], ["x [F#1]", "x"], ["x [C#-1 +3c]", "x"], ["x [remix]", "x [remix]"], ["x [Live 2024]", "x [Live 2024]"], ["x []", "x []"], ["x [mp3]", "x [mp3]"], ["x [wmav2 128k]", "x"], ["x [pcm]", "x"]]) ok(untag(a) === b, `untag ${a}: ${untag(a)}`);
+// covers: art in a file travels to every format that can hold it
+execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360", "-frames:v", "1", join(D, "art.png")]);
+execFileSync("ffmpeg", ["-v", "error", "-i", am, "-i", join(D, "art.png"), "-map", "0:a", "-map", "1:v", "-c:a", "libmp3lame", "-c:v", "mjpeg", "-disposition:v", "attached_pic", join(D, "art.mp3")]);
+const pic = f => JSON.parse(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height:stream_disposition=attached_pic", "-of", "json", f])).streams[0];
+r = go(join(D, "art.mp3"), "--format", "mp3"); let c = pic(r.done.file); ok(c?.width === 360 && c.height === 360 && c.disposition.attached_pic === 1, `mp3 cover ${JSON.stringify(c)}`); ok(r.done.cover?.length > 500, "small cover for the list");
+r = go(join(D, "art.mp3"), "--no-cover", "--format", "mp3"); ok(!pic(r.done.file) && !r.done.cover, "cover off");
+r = go(join(D, "art.mp3")); ok(r.done.file.endsWith(".wav") && r.done.cover && !pic(r.done.file), "wav: cover in the list only");
+for (const [e, codec] of [["m4a", "aac"], ["opus", "libopus"], ["flac", "flac"]]) {
+  const f = join(D, `c.${e}`); execFileSync("ffmpeg", ["-v", "error", "-y", "-i", am, "-c:a", codec, f]);
+  const d = await one(f, join(D, "art.png")); c = pic(d.file); ok(c?.width === 360 && c.disposition.attached_pic === 1 && md5a(d.file) === md5a(f), `${e} cover ${JSON.stringify(c)}`);
+}
+const bin2 = join(D, "shift"); execFileSync("swiftc", [join(dirname(bin), "../app/Shift.swift"), join(dirname(bin), "../test/main.swift"), "-o", bin2]);
+ok(spawnSync(bin2).status === 0, "shift to the project");
 writeFileSync(join(D, "notes.txt"), "hi"); r = go(join(D, "notes.txt")); ok(r.code === 1 && r.err, "text file is an error");
 r = go(join(D, "missing.wav")); ok(r.code === 1 && r.err, "missing file is an error");
 r = go("--version"); ok(r.code === 1 && r.err, "an option-like input never reaches a tool");

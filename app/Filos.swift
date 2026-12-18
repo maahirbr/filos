@@ -1,14 +1,13 @@
-// filos window: takes links and audio files, runs the engine, hands the finished file back by drag.
+// filos jobs: takes links and audio files, runs the engine, hands the finished file back by drag.
 import SwiftUI
 import AVFoundation
-import UniformTypeIdentifiers
 
 struct Row: Identifiable {
     let id = UUID()
     let job: UUID, item: Int
     var title: String
     var state = "waiting", pct = 0.0
-    var key: String?, sure = false, bpm: Int?, source = "", peaks: [Double] = [], dur = 0.0, file: URL?, error: String?
+    var key: String?, sure = false, key2: String?, tuning: Int?, bpm: Int?, cover: NSImage?, source = "", peaks: [Double] = [], dur = 0.0, file: URL?, error: String?
     var busy: Bool { file == nil && error == nil }
 }
 
@@ -17,8 +16,16 @@ struct Row: Identifiable {
     @Published var playing: UUID?
     @Published var note = ""
     @Published var at = 0.0          // playhead of the playing row, 0..1
+    @AppStorage("pinned") var pinned = false { didSet { onPin?() } }
+    var onPin: (() -> Void)?, onClose: (() -> Void)?, onFinish: (([Row]) -> Void)?, onGrow: ((CGFloat) -> Void)?
     @AppStorage("skin") var skin = "chrome"
     @AppStorage("format") var format = "wav"
+    @AppStorage("labels") var labels = "key,bpm"
+    @AppStorage("cover") var cover = true
+    @AppStorage("projectKey") var projectKey = ""
+    @AppStorage("projectBPM") var projectBPM = 0.0
+    @Published var open: UUID?       // the row that shows its details
+    func label(_ l: String, _ on: Bool) { let now = labels.split(separator: ",").map(String.init); labels = ["key", "bpm", "tuning", "source"].filter { $0 == l ? on : now.contains($0) }.joined(separator: ",") }
     @AppStorage("folder") var folder = NSString("~/Music/filos").expandingTildeInPath
     private var queue: [(UUID, String)] = [], running: [UUID: Process] = [:], cancelled: Set<UUID> = [], player: AVPlayer?, ended: NSObjectProtocol?, clock: Any?
 
@@ -43,7 +50,7 @@ struct Row: Identifiable {
         guard let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: FileManager.default.isExecutableFile) else { return fail(job, "node is not installed (brew install node)") }
         let p = Process(), out = Pipe()
         p.executableURL = URL(fileURLWithPath: node)
-        p.arguments = [Bundle.main.resourceURL!.appendingPathComponent("engine/filos.mjs").path, "--json", "--format", format, "--out", folder, input]
+        p.arguments = [Bundle.main.resourceURL!.appendingPathComponent("engine/filos.mjs").path, "--json", "--format", format, "--labels", labels] + (cover ? [] : ["--no-cover"]) + ["--out", folder, input]
         p.standardOutput = out; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return fail(job, error.localizedDescription) }
         running[job] = p
@@ -52,6 +59,7 @@ struct Row: Identifiable {
             running[job] = nil
             // every row of a finished job must end in a result
             for i in rows.indices where rows[i].job == job && rows[i].busy { rows[i].error = "stopped before it finished" }
+            if !cancelled.contains(job) { onFinish?(rows.filter { $0.job == job }) }
             pump()
         }
     }
@@ -71,6 +79,7 @@ struct Row: Identifiable {
         case "analyse": rows[i].state = "reading"; rows[i].pct = 100
         case "done":
             rows[i].key = e["key"] as? String; rows[i].sure = e["sure"] as? Bool ?? false; rows[i].bpm = e["bpm"] as? Int
+            rows[i].key2 = e["key2"] as? String; rows[i].tuning = e["tuning"] as? Int; rows[i].cover = (e["cover"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap(NSImage.init(data:))
             rows[i].dur = e["dur"] as? Double ?? 0; rows[i].peaks = e["peaks"] as? [Double] ?? []; rows[i].source = e["source"] as? String ?? ""; rows[i].file = (e["file"] as? String).map { URL(fileURLWithPath: $0) }
         case "error": rows[i].error = e["msg"] as? String ?? "failed"
         default: break
@@ -102,10 +111,16 @@ struct Row: Identifiable {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
         if p.runModal() == .OK, let u = p.url { folder = u.path }
     }
-    func paste() {
-        let pb = NSPasteboard.general
-        if let f = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !f.isEmpty { f.forEach { add(file: $0) } }
-        else { add(pb.string(forType: .string) ?? pb.string(forType: .URL) ?? "") }
+    /// Reads links or audio files from a pasteboard: a paste, the shortcut, or a drop on the menu bar icon.
+    @discardableResult func take(_ pb: NSPasteboard) -> Bool {
+        let urls = pb.readObjects(forClasses: [NSURL.self]) as? [URL] ?? [], files = urls.filter(\.isFileURL)
+        if !files.isEmpty { files.forEach { add(file: $0) }; return true }
+        add(urls.isEmpty ? pb.string(forType: .string) ?? "" : urls.map(\.absoluteString).joined(separator: " "))
+        return note.isEmpty
+    }
+    /// 0..1 over the running jobs, nil when nothing runs. A track counts as whole only when its file is there.
+    var progress: Double? {
+        let b = rows.filter(\.busy); return b.isEmpty ? nil : b.map { $0.pct / 100 * 0.9 }.reduce(0, +) / Double(b.count)
     }
     func drop(_ ps: [NSItemProvider]) -> Bool {
         for p in ps {
@@ -116,24 +131,5 @@ struct Row: Identifiable {
             }
         }
         return true
-    }
-}
-
-final class Delegate: NSObject, NSApplicationDelegate {
-    @MainActor static let model = Model()
-    func application(_ a: NSApplication, open urls: [URL]) { for u in urls where u.isFileURL { Self.model.add(file: u) } }
-    func applicationDidFinishLaunching(_ n: Notification) { if let l = ProcessInfo.processInfo.environment["FILOS_LINKS"] { Self.model.add(l) } }   // for tests. Links as plain arguments stop SwiftUI from opening the window
-    func applicationWillTerminate(_ n: Notification) { Self.model.quit() }
-    func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
-}
-
-@main struct FilosApp: App {
-    @NSApplicationDelegateAdaptor(Delegate.self) var d
-    var body: some Scene {
-        Window("filos", id: "main") { Main(m: Delegate.model) }.defaultSize(width: 480, height: 420).windowStyle(.hiddenTitleBar).windowLevel(.floating)
-            .commands {
-                CommandGroup(replacing: .pasteboard) { Button("Paste link") { Delegate.model.paste() }.keyboardShortcut("v") }
-                CommandGroup(after: .newItem) { Button("Open folder") { Delegate.model.openFolder() }.keyboardShortcut("o"); Button("Change folder…") { Delegate.model.chooseFolder() } }
-            }
     }
 }

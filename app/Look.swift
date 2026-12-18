@@ -84,11 +84,41 @@ struct Cut: Shape { func path(in r: CGRect) -> Path { Path { p in p.move(to: r.o
 
 struct RowView: View {
     @ObservedObject var m: Model; let r: Row, k: Skin
+    @State private var hover = false
     private var live: Bool { m.playing == r.id }
+    private var open: Bool { m.open == r.id }
+    private var play: some View { Image(systemName: live ? "stop.fill" : "play.fill") }
+    /// The cover is the play key. Without a cover it is a plain key.
+    @ViewBuilder private var lead: some View {
+        Group {
+            if let c = r.cover {
+                Button { m.toggle(r) } label: {
+                    Image(nsImage: c).resizable().frame(width: 44, height: 44)
+                        .overlay { if live || hover { Color.black.opacity(0.5); play.font(.system(size: 14)).foregroundStyle(.white) } }
+                        .clipShape(RoundedRectangle(cornerRadius: 3)).overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(k.edge.opacity(0.5)) }
+                }.buttonStyle(.plain)
+            } else { Button { m.toggle(r) } label: { play.font(.system(size: 11)).frame(width: 28, height: 28).contentShape(Rectangle()) }.buttonStyle(KeyStyle(k: k, on: live, act: live)).frame(width: 44) }
+        }.disabled(r.file == nil).opacity(r.file == nil ? 0 : 1).accessibilityLabel(live ? "Stop" : "Play")
+    }
+    /// What the file is, then what it needs to fit the project.
+    private var detail: some View {
+        let s = shift(key: r.key, tuning: r.tuning, bpm: r.bpm, toKey: m.projectKey, toBPM: m.projectBPM)
+        let target = [m.projectKey, m.projectBPM > 0 ? m.projectBPM.formatted(.number.grouping(.never)) : ""].filter { !$0.isEmpty }.joined(separator: " ")
+        let fit = [s.semis.map { signed($0) + " st" }, s.cents.map { signed($0) + " c" }, s.speed.map { String(format: "%.1f%% speed", $0 * 100) + (s.half == 1 ? "" : s.half == 2 ? " (double time)" : " (half time)") }].compactMap { $0 }
+        return VStack(alignment: .leading, spacing: 4) {
+            line("Tuning", r.tuning.map { $0 == 0 ? "in tune" : signed($0) + " cents" } ?? "not clear")
+            if let b = r.key2 { line("Next best key", b) }
+            if target.isEmpty { line("To your project", "set its key and BPM in Options") }
+            else { line("To \(target)", fit.isEmpty ? "no key or BPM to work from" : fit.joined(separator: "  ")) }
+        }.padding(.top, 4)
+    }
+    private func signed(_ n: Int) -> String { n > 0 ? "+\(n)" : n < 0 ? "−\(-n)" : "0" }
+    private func line(_ a: String, _ b: String) -> some View {
+        HStack(spacing: 10) { Text(a).font(sans(12)).foregroundStyle(k.quiet).frame(width: 90, alignment: .leading); Text(b).font(mono(12)).foregroundStyle(k.text).textSelection(.enabled); Spacer(minLength: 0) }
+    }
     var body: some View {
-        HStack(spacing: 12) {
-            Button { m.toggle(r) } label: { Image(systemName: live ? "stop.fill" : "play.fill").font(.system(size: 11)).frame(width: 28, height: 28).contentShape(Rectangle()) }
-                .buttonStyle(KeyStyle(k: k, on: live, act: live)).disabled(r.file == nil).opacity(r.file == nil ? 0 : 1).accessibilityLabel(live ? "Stop" : "Play")
+        HStack(alignment: .top, spacing: 12) {
+            lead
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 10) {
                     Text(r.title).font(sans(13, .medium)).foregroundStyle(k.text).lineLimit(1).truncationMode(.tail).help(r.title)
@@ -96,8 +126,11 @@ struct RowView: View {
                     if r.file != nil {
                         if let key = r.key { Text(key + (r.sure ? "" : "?")).foregroundStyle(r.sure ? k.text : k.quiet).help(r.sure ? "Key" : "Unsure, so it is not in the file name") }
                         if let b = r.bpm { Text(String(b)).foregroundStyle(k.text).help("BPM. Half or double is the usual wrong answer") }
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(k.quiet).rotationEffect(.degrees(open ? 180 : 0))
                     }
-                }.font(mono(13, .medium))
+                }.font(mono(13, .medium)).contentShape(Rectangle())
+                    .onTapGesture { if r.file != nil { m.open = open ? nil : r.id } }
+                    .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityHint("Shows tuning and the shift to your project")
                 if let e = r.error { Text(e).font(sans(12)).foregroundStyle(k.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
                 else {
                     HStack(spacing: 10) {
@@ -105,8 +138,9 @@ struct RowView: View {
                             Slots(k: k, peaks: r.peaks, fill: r.busy ? r.pct / 100 : live ? m.at : 0).contentShape(Rectangle())
                                 .onTapGesture { p in if r.file != nil { m.play(r, from: min(0.999, max(0, p.x / g.size.width))) } }
                         }.frame(height: 22).accessibilityLabel(r.busy ? "\(Int(r.pct)) percent" : "Waveform")
-                        Text(r.busy ? (r.state == "downloading" ? "\(Int(r.pct))%" : r.state) : r.source.replacingOccurrences(of: " kbps", with: "k")).font(mono(11)).foregroundStyle(k.quiet).frame(width: 62, alignment: .trailing).help(r.busy ? "" : "Quality of the source")
+                        Text(r.busy ? (r.state == "downloading" ? "\(Int(r.pct))%" : r.state) : r.source).font(mono(11)).foregroundStyle(k.quiet).frame(width: 62, alignment: .trailing).help(r.busy ? "" : "Quality of the source")
                     }
+                    if open, r.file != nil { detail }
                 }
             }
             Button { m.remove(r) } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .medium)).frame(width: 20, height: 28).contentShape(Rectangle()) }
@@ -117,48 +151,97 @@ struct RowView: View {
             if k.ink { if live { Cut().fill(k.warm) } }
             else { RoundedRectangle(cornerRadius: 3).fill(live ? AnyShapeStyle(k.ground) : AnyShapeStyle(k.warm)).overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(live ? k.pick : k.edge.opacity(0.45)) } }
         }
-        .contentShape(Rectangle())
+        .contentShape(Rectangle()).onHover { hover = $0 }
         .onDrag { r.file.flatMap { NSItemProvider(contentsOf: $0) } ?? NSItemProvider() }
         .contextMenu { if let f = r.file { Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([f]) } } }
     }
 }
 
+/// What goes in the file name, the cover, and the project that tracks must fit.
+struct Options: View {
+    @ObservedObject var m: Model; let k: Skin
+    private let all = [("key", "Key", "Am"), ("bpm", "BPM", "125"), ("tuning", "Tuning", "+12c"), ("source", "Quality", "opus 134k")]
+    var body: some View {
+        let on = m.labels.split(separator: ",").map(String.init), tag = all.filter { on.contains($0.0) }.map(\.2).joined(separator: " ")
+        VStack(alignment: .leading, spacing: 10) {
+            row("File name") {
+                HStack(spacing: k.ink ? 4 : 5) { ForEach(all, id: \.0) { l in
+                    let is1 = on.contains(l.0)
+                    Button { m.label(l.0, !is1) } label: { Text(l.1).padding(.horizontal, 9).frame(height: 24).contentShape(Rectangle()) }
+                        .buttonStyle(KeyStyle(k: k, on: is1, act: is1)).accessibilityAddTraits(is1 ? .isSelected : [])
+                } }
+            }
+            row("") { Text("Title" + (tag.isEmpty ? "" : " [\(tag)]") + (m.format == "mp3" ? ".mp3" : m.format == "wav" ? ".wav" : ".opus")).font(mono(12)).foregroundStyle(k.quiet) }
+            row("Cover") {
+                HStack(spacing: 10) {
+                    Button { m.cover.toggle() } label: { Text(m.cover ? "On" : "Off").frame(width: 40, height: 24).contentShape(Rectangle()) }.buttonStyle(KeyStyle(k: k, on: m.cover, act: m.cover)).accessibilityLabel("Cover").accessibilityValue(m.cover ? "on" : "off")
+                    if m.cover, m.format == "wav" { Text("WAV cannot hold one, so it shows here only").font(sans(12)).foregroundStyle(k.quiet) }
+                }
+            }
+            row("Your project") {
+                HStack(spacing: 8) {
+                    Menu { Button("No key") { m.projectKey = "" }; Divider(); ForEach(notes, id: \.self) { n in Button(n + " major") { m.projectKey = n } }; Divider(); ForEach(notes, id: \.self) { n in Button(n + " minor") { m.projectKey = n + "m" } } }
+                        label: { Text(m.projectKey.isEmpty ? "Key" : m.projectKey).font(mono(12, .medium)).foregroundStyle(m.projectKey.isEmpty ? k.quiet : k.text) }
+                        .menuStyle(.button).buttonStyle(.plain).frame(width: 52, height: 24).background { field }.accessibilityLabel("Project key")
+                    TextField("BPM", text: $bpm).textFieldStyle(.plain).font(mono(12, .medium)).foregroundStyle(k.text).multilineTextAlignment(.center).frame(width: 62, height: 24).background { field }.accessibilityLabel("Project BPM")
+                        .onChange(of: bpm) { _, t in let v = Double(t.replacingOccurrences(of: ",", with: ".")) ?? 0; m.projectBPM = (20...400).contains(v) ? v : 0 }
+                    Text("Click a track to see its shift").font(sans(12)).foregroundStyle(k.quiet)
+                }
+            }
+        }.font(sans(12, .medium)).frame(maxWidth: .infinity, alignment: .leading)
+            .onAppear { bpm = m.projectBPM > 0 ? m.projectBPM.formatted(.number.grouping(.never)) : "" }
+    }
+    @State private var bpm = ""
+    private var field: some View { RoundedRectangle(cornerRadius: 3).fill(k.well).overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(k.edge) } }
+    private func row<C: View>(_ t: String, @ViewBuilder _ c: () -> C) -> some View { HStack(spacing: 10) { Text(t).foregroundStyle(k.quiet).frame(width: 80, alignment: .leading); c() } }
+}
+
 struct Main: View {
     @ObservedObject var m: Model
     @State private var over = false
+    @AppStorage("options") private var options = false
     @Environment(\.colorScheme) private var scheme
     private let formats = [("best", "Best", "The best audio the site has, saved exactly as it is"), ("wav", "WAV", "The same best audio as a 24-bit WAV. Opens everywhere"), ("mp3", "MP3 320", "Smaller, and loses a little quality")]
     var body: some View {
         let k = Skin.of(m.skin, dark: scheme == .dark)
         VStack(spacing: 0) {
             HStack(spacing: 2) {
+                if m.pinned { icon("xmark", "Close") { m.onClose?() } }
+                icon(m.pinned ? "pin.fill" : "pin", m.pinned ? "Put back under the menu bar icon" : "Keep on top") { m.pinned.toggle() }
                 Spacer()
                 ForEach(["chrome", "ink"], id: \.self) { s in
                     Button { m.skin = s } label: { Text(s.capitalized).padding(.horizontal, 7).frame(height: 24).contentShape(Rectangle()) }
                         .buttonStyle(.plain).foregroundStyle(k.bandText).opacity(m.skin == s ? 1 : 0.72).underline(m.skin == s).accessibilityAddTraits(m.skin == s ? .isSelected : [])
                 }
             }
-            .font(sans(12)).padding(.trailing, 9).frame(height: 32)
-            .overlay { Text("filos").font(sans(13, .semibold)).foregroundStyle(k.bandText).accessibilityAddTraits(.isHeader) }
-            .background(Skin.gloss(k.band)).overlay(alignment: .bottom) { k.ink ? AnyView(Fold(c: k.rest).offset(y: 2)) : AnyView(Rectangle().fill(k.bandEdge).frame(height: 1)) }
+            .font(sans(12)).foregroundStyle(k.bandText).padding(.horizontal, 9).frame(height: 32)
+            .overlay { Text("filos").font(sans(13, .semibold)).foregroundStyle(k.bandText).accessibilityAddTraits(.isHeader).allowsHitTesting(false) }
+            .background(Skin.gloss(k.band).gesture(WindowDragGesture(), isEnabled: m.pinned)).overlay(alignment: .bottom) { k.ink ? AnyView(Fold(c: k.rest).offset(y: 2)) : AnyView(Rectangle().fill(k.bandEdge).frame(height: 1)) }
 
             list(k)
 
             if !m.note.isEmpty { Text(m.note).font(sans(12)).foregroundStyle(k.red).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 8) }
+            if options { Options(m: m, k: k).padding(.horizontal, 14).padding(.top, 12) }
             HStack(spacing: k.ink ? 4 : -1) {
                 ForEach(formats, id: \.0) { f in
                     let on = m.format == f.0
                     Button { m.format = f.0 } label: { Text(f.1).padding(.horizontal, 11).frame(height: 26).contentShape(Rectangle()) }
                         .buttonStyle(KeyStyle(k: k, on: on, act: on)).zIndex(on ? 1 : 0).help(f.2).accessibilityAddTraits(on ? .isSelected : [])
                 }
-                Spacer()
+                Spacer(minLength: 8)
+                Button { options.toggle(); m.onGrow?(options ? 152 : -152) } label: { Text("Options").padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle()) }
+                    .buttonStyle(KeyStyle(k: k, on: options, act: options)).help("File name, cover and your project").accessibilityAddTraits(options ? .isSelected : []).padding(.trailing, k.ink ? 0 : 7)
                 Button { m.openFolder() } label: { Label((m.folder as NSString).lastPathComponent, systemImage: "folder").lineLimit(1).padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle()) }
                     .buttonStyle(KeyStyle(k: k)).help(m.folder).contextMenu { Button("Change folder…") { m.chooseFolder() } }
             }.font(sans(12, .medium)).padding(12)
         }
-        .background(k.ground).ignoresSafeArea()
+        .background(k.ground).clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(k.ink ? k.edge.opacity(0.5) : k.bandEdge).allowsHitTesting(false) }
         .frame(minWidth: 400, minHeight: 280)
         .onDrop(of: [.fileURL, .url, .plainText], isTargeted: $over) { m.drop($0) }
+    }
+    private func icon(_ name: String, _ help: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) { Image(systemName: name).font(.system(size: 11, weight: .medium)).frame(width: 24, height: 24).contentShape(Rectangle()) }.buttonStyle(.plain).help(help).accessibilityLabel(help)
     }
     @ViewBuilder private func list(_ k: Skin) -> some View {
         ZStack {
