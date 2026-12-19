@@ -247,7 +247,7 @@ struct Main: View {
         ZStack {
             if !k.ink { k.well; Grid(c: k.grid) }
             if m.rows.isEmpty {
-                VStack(spacing: 5) { Text("Drop a link or an audio file").font(sans(17, .medium)).foregroundStyle(k.text); Text("or paste with ⌘V").font(sans(13)).foregroundStyle(k.quiet) }
+                VStack(spacing: 5) { Text("Drop a link or an audio file").font(sans(17, .medium)).foregroundStyle(k.text); Text(m.copyTwice ? "or paste with ⌘V, or copy a link twice in any app" : "or paste with ⌘V").font(sans(13)).foregroundStyle(k.quiet) }
             } else {
                 ScrollView { LazyVStack(spacing: k.ink ? 0 : 6) { ForEach(m.rows) { r in
                     if k.ink, r.id != m.rows.first?.id { Fold(c: k.rest).padding(.horizontal, 12) }

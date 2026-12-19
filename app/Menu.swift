@@ -1,7 +1,6 @@
-// The menu bar side: the icon (drop target and progress), the panel under it, the global shortcut and notifications.
+// The menu bar side: the icon (drop target and progress), the panel under it, the watch for a link copied twice, and notifications.
 import SwiftUI
 import Combine
-import Carbon.HIToolbox
 import ServiceManagement
 import UserNotifications
 
@@ -47,7 +46,7 @@ final class Host<V: View>: NSHostingView<V> { override func acceptsFirstMouse(fo
     let m = Model()
     private var item: NSStatusItem!
     private let panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 380), styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
-    private var bag: AnyCancellable?, monitors: [Any?] = [], dragCount = 0, lit = -1, hotkey: EventHotKeyRef?
+    private var bag: AnyCancellable?, monitors: [Any?] = [], dragCount = 0, lit = -1, copies = Copies(), seen = 0, watching: (Timer, NSObjectProtocol)?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // the icon
@@ -87,10 +86,7 @@ final class Host<V: View>: NSHostingView<V> { override func acceptsFirstMouse(fo
                   drag.availableType(from: [.URL, .fileURL]) != nil else { return }
             show()
         } })
-        // control option F, from any app
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in MainActor.assumeIsolated { Delegate.shared.copied() }; return noErr }, 1, &spec, nil, nil)
-        if RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x66696c6f, id: 1), GetApplicationEventTarget(), 0, &hotkey) != noErr { m.note = "⌃⌥F is taken by another app" }
+        watchCopies()
 
         UNUserNotificationCenter.current().delegate = self
         m.onFinish = { [unowned self] in finished($0) }
@@ -121,19 +117,44 @@ final class Host<V: View>: NSHostingView<V> { override func acceptsFirstMouse(fo
         let f = s.visibleFrame, z = panel.frame.size
         panel.setFrameOrigin(NSPoint(x: min(max(mid - z.width / 2, f.minX + 8), f.maxX - z.width - 8), y: f.maxY - z.height - 6))
     }
-    private func copied() { if !m.take(.general) { show() } }
+    /// A link copied twice in any app. Looks at the change count only, until a second copy comes.
+    private func watchCopies() {
+        if let (t, nap) = watching { t.invalidate(); ProcessInfo.processInfo.endActivity(nap); watching = nil }
+        guard m.copyTwice else { return }
+        seen = NSPasteboard.general.changeCount
+        let t = Timer(timeInterval: 0.1, repeats: true) { [unowned self] _ in MainActor.assumeIsolated {
+            let now = NSPasteboard.general.changeCount
+            guard now != seen else { return }
+            seen = now
+            if copies.again(at: ProcessInfo.processInfo.systemUptime) { Task { await copiedTwice() } }
+        } }
+        t.tolerance = 0.03; RunLoop.main.add(t, forMode: .common)
+        watching = (t, ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "waits for a link copied twice"))      // a napping app misses the second copy
+    }
+    private func copiedTwice() async {
+        let pb = NSPasteboard.general
+        // macOS can ask the user before an app reads the clipboard. So first find out, without a read, that it holds a link.
+        if #available(macOS 15.4, *), pb.availableType(from: [.URL]) == nil {
+            guard let found = try? await pb.detectedPatterns(for: [\.probableWebURL, \.links]), !found.isEmpty else { return }
+        }
+        let s = pb.string(forType: .string), u = pb.string(forType: .URL)
+        if let l = onlyLink(s ?? "") ?? onlyLink(u ?? "") { m.add(l) }
+        else if s == nil, u == nil { m.note = "macOS does not let filos read the clipboard"; show() }
+    }
 
     private func menu() {
         let u = NSMenu()
-        func add(_ t: String, _ a: Selector, _ key: String = "", _ mods: NSEvent.ModifierFlags = []) -> NSMenuItem { let i = u.addItem(withTitle: t, action: a, keyEquivalent: key); i.keyEquivalentModifierMask = mods; i.target = self; return i }
-        _ = add("Open filos", #selector(openPanel)); _ = add("Download copied link", #selector(menuCopied), "f", [.control, .option]); _ = add("Open folder", #selector(folder))
+        func add(_ t: String, _ a: Selector) -> NSMenuItem { let i = u.addItem(withTitle: t, action: a, keyEquivalent: ""); i.target = self; return i }
+        _ = add("Open filos", #selector(openPanel)); _ = add("Download copied link", #selector(copied)); _ = add("Open folder", #selector(folder))
         u.addItem(.separator())
+        add("Download a link copied twice", #selector(twice)).state = m.copyTwice ? .on : .off
         add("Open at login", #selector(login)).state = SMAppService.mainApp.status == .enabled ? .on : .off
         _ = add("Quit filos", #selector(quit))
         item.menu = u; item.button?.performClick(nil); item.menu = nil
     }
     @objc private func openPanel() { show() }
-    @objc private func menuCopied() { copied() }
+    @objc private func copied() { if !m.take(.general) { show() } }
+    @objc private func twice() { m.copyTwice.toggle(); watchCopies() }
     @objc private func folder() { m.openFolder() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func login() {

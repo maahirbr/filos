@@ -11,3 +11,8 @@ check(shift(key: "C", tuning: nil, bpm: 174, toKey: "G", toBPM: 90), -5, nil, 90
 check(shift(key: "F#1", tuning: -20, bpm: nil, toKey: "Am", toBPM: 0), 3, 20, nil)         // a note goes to the root
 check(shift(key: "D#-1", tuning: nil, bpm: nil, toKey: "D", toBPM: 0), -1, nil, nil)
 check(shift(key: "Am", tuning: 12, bpm: 125, toKey: "", toBPM: 0), nil, nil, nil)
+// Copy a link twice.
+func says(_ times: [Double], _ want: [Bool]) { var c = Copies(); let got = times.map { c.again(at: $0) }; if got != want { print("FAIL copies", times, got); exit(1) } }
+says([5], [false]); says([5, 5.2], [false, true]); says([5, 6.5], [false, false]); says([5, 6.5, 6.9], [false, false, true])
+says([5, 5.2, 5.4, 5.6], [false, true, false, false]); says([5, 5.2, 9, 9.3], [false, true, false, true])
+for (s, want) in [(" https://youtu.be/x\n", "https://youtu.be/x"), ("HTTP://a.b", "HTTP://a.b"), ("see https://a.b", nil), ("https://a.b https://c.d", nil), ("file:///etc/hosts", nil), ("hello", nil), ("", nil)] as [(String, String?)] where onlyLink(s) != want { print("FAIL link", s); exit(1) }

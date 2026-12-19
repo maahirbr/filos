@@ -62,8 +62,8 @@ for (const [e, codec] of [["m4a", "aac"], ["opus", "libopus"], ["flac", "flac"]]
   const f = join(D, `c.${e}`); execFileSync("ffmpeg", ["-v", "error", "-y", "-i", am, "-c:a", codec, f]);
   const d = await one(f, join(D, "art.png")); c = pic(d.file); ok(c?.width === 360 && c.disposition.attached_pic === 1 && md5a(d.file) === md5a(f), `${e} cover ${JSON.stringify(c)}`);
 }
-const bin2 = join(D, "shift"); execFileSync("swiftc", [join(dirname(bin), "../app/Shift.swift"), join(dirname(bin), "../test/main.swift"), "-o", bin2]);
-ok(spawnSync(bin2).status === 0, "shift to the project");
+const bin2 = join(D, "shift"); execFileSync("swiftc", [join(dirname(bin), "../app/Shift.swift"), join(dirname(bin), "../app/Copies.swift"), join(dirname(bin), "../test/main.swift"), "-o", bin2]);
+ok(spawnSync(bin2).status === 0, "shift to the project, and a link copied twice");
 writeFileSync(join(D, "notes.txt"), "hi"); r = go(join(D, "notes.txt")); ok(r.code === 1 && r.err, "text file is an error");
 r = go(join(D, "missing.wav")); ok(r.code === 1 && r.err, "missing file is an error");
 r = go("--version"); ok(r.code === 1 && r.err, "an option-like input never reaches a tool");

@@ -22,6 +22,7 @@ struct Row: Identifiable {
     @AppStorage("format") var format = "wav"
     @AppStorage("labels") var labels = "key,bpm"
     @AppStorage("cover") var cover = true
+    @AppStorage("copyTwice") var copyTwice = true
     @AppStorage("projectKey") var projectKey = ""
     @AppStorage("projectBPM") var projectBPM = 0.0
     @Published var open: UUID?       // the row that shows its details
@@ -111,7 +112,7 @@ struct Row: Identifiable {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
         if p.runModal() == .OK, let u = p.url { folder = u.path }
     }
-    /// Reads links or audio files from a pasteboard: a paste, the shortcut, or a drop on the menu bar icon.
+    /// Reads links or audio files from a pasteboard: a paste, the menu, or a drop on the menu bar icon.
     @discardableResult func take(_ pb: NSPasteboard) -> Bool {
         let urls = pb.readObjects(forClasses: [NSURL.self]) as? [URL] ?? [], files = urls.filter(\.isFileURL)
         if !files.isEmpty { files.forEach { add(file: $0) }; return true }

@@ -9,7 +9,7 @@ cat > $A/Contents/Info.plist <<'P'
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.maahir.filos</string><key>CFBundleName</key><string>filos</string>
 <key>CFBundleExecutable</key><string>filos</string><key>CFBundleIconFile</key><string>filos</string><key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1</string><key>LSMinimumSystemVersion</key><string>15.0</string><key>LSUIElement</key><true/><key>ATSApplicationFontsPath</key><string>fonts</string><key>NSHighResolutionCapable</key><true/>
+<key>CFBundleShortVersionString</key><string>0.2</string><key>LSMinimumSystemVersion</key><string>15.0</string><key>LSUIElement</key><true/><key>ATSApplicationFontsPath</key><string>fonts</string><key>NSHighResolutionCapable</key><true/>
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Audio</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>None</string><key>LSItemContentTypes</key><array><string>public.audio</string></array></dict></array>
 </dict></plist>
 P
